@@ -1,3 +1,4 @@
+
 const IP_LIST_URL =
   "https://raw.githubusercontent.com/sykt-org/threat-ip-list/main/list/ips.txt";
 
@@ -5,6 +6,10 @@ const CACHE_KEY =
   "https://threat-ip-filter.internal/ips.txt";
 
 const CACHE_TTL = 300;
+
+const TEST_BLOCKED_IPS = new Set([
+  "118.7.196.140"
+]);
 
 async function getBlockedIPs() {
   const cache = caches.default;
@@ -55,6 +60,7 @@ async function getBlockedIPs() {
 export default {
   async fetch(request) {
     const url = new URL(request.url);
+    const ip = request.headers.get("CF-Connecting-IP")?.trim();
 
     const isStatusPage =
       (
@@ -68,46 +74,74 @@ export default {
 
     const isWorkerHome =
       url.hostname === "threat-ip-filter.hamusata.workers.dev" &&
-      (url.pathname === "/" || url.pathname === "");
+      url.pathname === "/";
 
-    if (!isStatusPage && !isWorkerHome) {
-      return fetch(request);
-    }
+    const isBlockTest =
+      url.hostname === "threat-ip-filter.hamusata.workers.dev" &&
+      url.pathname === "/block-test";
 
-    try {
-      const ips = await getBlockedIPs();
-
-      return Response.json({
-        status: "ok",
-        service: "Threat IP Filter",
-        host: url.hostname,
-        protection: "active",
-        ipList: {
-          source: IP_LIST_URL,
-          entries: ips.length,
-          cacheSeconds: CACHE_TTL
-        },
-        checkedAt: new Date().toISOString()
-      }, {
-        headers: {
-          "Cache-Control": "no-store"
-        }
-      });
-
-    } catch (error) {
-      console.error(error);
+    // テスト用ブロック
+    if (isBlockTest) {
+      if (TEST_BLOCKED_IPS.has(ip)) {
+        return new Response("Forbidden - Test Block", {
+          status: 403,
+          headers: {
+            "Cache-Control": "no-store"
+          }
+        });
+      }
 
       return Response.json({
-        status: "error",
-        protection: "unavailable",
-        error: error.message,
-        checkedAt: new Date().toISOString()
-      }, {
-        status: 503,
-        headers: {
-          "Cache-Control": "no-store"
-        }
+        status: "not-blocked",
+        ip,
+        message: "テスト対象IPと一致しません"
       });
     }
+
+    // 状態確認ページ
+    if (isStatusPage || isWorkerHome) {
+      try {
+        const ips = await getBlockedIPs();
+
+        return Response.json({
+          status: "ok",
+          service: "Threat IP Filter",
+          host: url.hostname,
+          protection: "active",
+          ipList: {
+            source: IP_LIST_URL,
+            entries: ips.length,
+            cacheSeconds: CACHE_TTL
+          },
+          test: {
+            enabled: true,
+            testIP: "118.7.196.140"
+          },
+          checkedAt: new Date().toISOString()
+        }, {
+          headers: {
+            "Cache-Control": "no-store"
+          }
+        });
+
+      } catch (error) {
+        console.error(error);
+
+        return Response.json({
+          status: "error",
+          protection: "unavailable",
+          error: error.message,
+          checkedAt: new Date().toISOString()
+        }, {
+          status: 503,
+          headers: {
+            "Cache-Control": "no-store"
+          }
+        });
+      }
+    }
+
+    // 通常アクセスは元のサイトへ
+    return fetch(request);
   }
 };
