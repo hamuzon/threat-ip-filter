@@ -5,7 +5,18 @@ const CACHE_KEY =
   "https://threat-ip-filter.internal/ip-list";
 
 const CACHE_TTL = 300;
-const DOMAIN = "hamusata.f5.si";
+
+const PROTECTED_DOMAINS = [
+  "hamusata.f5.si",
+  "hamuzon-jp.f5.si"
+];
+
+function isProtectedHost(hostname) {
+  return PROTECTED_DOMAINS.some(domain =>
+    hostname === domain ||
+    hostname.endsWith(`.${domain}`)
+  );
+}
 
 async function getBlockedIPs() {
   const cache = caches.default;
@@ -13,7 +24,10 @@ async function getBlockedIPs() {
 
   if (cached) {
     return new Set(
-      (await cached.text()).split(/\r?\n/).filter(Boolean)
+      (await cached.text())
+        .split(/\r?\n/)
+        .map(ip => ip.trim())
+        .filter(Boolean)
     );
   }
 
@@ -53,12 +67,15 @@ async function getBlockedIPs() {
 export default {
   async fetch(request) {
     const url = new URL(request.url);
+    const hostname = url.hostname.toLowerCase();
     const ip = request.headers.get("CF-Connecting-IP");
 
     if (!ip) {
       return new Response("Forbidden", {
         status: 403,
-        headers: { "Cache-Control": "no-store" }
+        headers: {
+          "Cache-Control": "no-store"
+        }
       });
     }
 
@@ -75,26 +92,32 @@ export default {
         });
       }
 
-      // workers.dev からの動作確認
-      if (url.hostname.endsWith(".workers.dev")) {
+      // Worker動作確認
+      if (hostname.endsWith(".workers.dev")) {
         return Response.json({
           status: "ok",
-          message: "Threat IP Filter is running",
           blocked: false,
-          ip
+          ip,
+          message: "Threat IP Filter is running"
         });
       }
 
-      // 対象ドメイン以外は拒否
-      if (
-        url.hostname !== DOMAIN &&
-        !url.hostname.endsWith(`.${DOMAIN}`)
-      ) {
-        return new Response("Unknown host", { status: 404 });
+      // 保護対象ドメイン
+      if (isProtectedHost(hostname)) {
+        return fetch(request);
       }
 
-      // 元の接続先へそのまま転送
-      return await fetch(request);
+      // pages.dev の直接アクセス
+      if (hostname.endsWith(".pages.dev")) {
+        return fetch(request);
+      }
+
+      return new Response("Unknown host", {
+        status: 404,
+        headers: {
+          "Cache-Control": "no-store"
+        }
+      });
 
     } catch (error) {
       console.error("Threat IP Filter Error:", error);
