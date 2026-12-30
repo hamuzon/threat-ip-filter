@@ -5,14 +5,11 @@ const CACHE_KEY =
   "https://threat-ip-filter.internal/ip-list";
 
 const CACHE_TTL = 300;
-
-const ORIGINS = {
-  "hamusata.f5.si": "https://hamusata-f5-si.pages.dev",
-  "mono.hamusata.f5.si": "https://mono.hamusata.f5.si"
-};
+const DOMAIN = "hamusata.f5.si";
 
 async function getBlockedIPs() {
-  const cached = await caches.default.match(CACHE_KEY);
+  const cache = caches.default;
+  const cached = await cache.match(CACHE_KEY);
 
   if (cached) {
     return new Set(
@@ -20,7 +17,11 @@ async function getBlockedIPs() {
     );
   }
 
-  const response = await fetch(IP_LIST_URL);
+  const response = await fetch(IP_LIST_URL, {
+    headers: {
+      "User-Agent": "Cloudflare-Workers-threat-ip-filter"
+    }
+  });
 
   if (!response.ok) {
     throw new Error(`IP list fetch failed: ${response.status}`);
@@ -33,11 +34,11 @@ async function getBlockedIPs() {
     .map(ip => ip.trim())
     .filter(ip => ip && !ip.startsWith("#"));
 
-  if (!ips.length) {
+  if (ips.length === 0) {
     throw new Error("IP list is empty");
   }
 
-  await caches.default.put(
+  await cache.put(
     CACHE_KEY,
     new Response(ips.join("\n"), {
       headers: {
@@ -51,10 +52,14 @@ async function getBlockedIPs() {
 
 export default {
   async fetch(request) {
+    const url = new URL(request.url);
     const ip = request.headers.get("CF-Connecting-IP");
 
     if (!ip) {
-      return new Response("Forbidden", { status: 403 });
+      return new Response("Forbidden", {
+        status: 403,
+        headers: { "Cache-Control": "no-store" }
+      });
     }
 
     try {
@@ -70,33 +75,29 @@ export default {
         });
       }
 
-      const incomingURL = new URL(request.url);
-      const origin = ORIGINS[incomingURL.hostname];
+      // workers.dev からの動作確認
+      if (url.hostname.endsWith(".workers.dev")) {
+        return Response.json({
+          status: "ok",
+          message: "Threat IP Filter is running",
+          blocked: false,
+          ip
+        });
+      }
 
-      if (!origin) {
+      // 対象ドメイン以外は拒否
+      if (
+        url.hostname !== DOMAIN &&
+        !url.hostname.endsWith(`.${DOMAIN}`)
+      ) {
         return new Response("Unknown host", { status: 404 });
       }
 
-      const targetURL = new URL(origin);
-      targetURL.pathname = incomingURL.pathname;
-      targetURL.search = incomingURL.search;
-
-      const headers = new Headers(request.headers);
-      headers.delete("host");
-
-      const upstreamRequest = new Request(targetURL, {
-        method: request.method,
-        headers,
-        body: ["GET", "HEAD"].includes(request.method)
-          ? undefined
-          : request.body,
-        redirect: "manual"
-      });
-
-      return await fetch(upstreamRequest);
+      // 元の接続先へそのまま転送
+      return await fetch(request);
 
     } catch (error) {
-      console.error("Threat IP filter error:", error);
+      console.error("Threat IP Filter Error:", error);
 
       return new Response("Service Unavailable", {
         status: 503,
