@@ -15,7 +15,7 @@ async function getBlockedIPs(cache) {
     const text = await cached.text();
 
     return new Set(
-      text.split(/\r?\n/).filter(Boolean)
+      text.split(/\r?\n/).map(ip => ip.trim()).filter(Boolean)
     );
   }
 
@@ -40,9 +40,11 @@ async function getBlockedIPs(cache) {
     throw new Error("IP list is empty");
   }
 
+  const list = ips.join("\n");
+
   await cache.put(
     CACHE_KEY,
-    new Response(ips.join("\n"), {
+    new Response(list, {
       headers: {
         "Cache-Control": `max-age=${CACHE_TTL}`
       }
@@ -57,7 +59,10 @@ export default {
     const ip = request.headers.get("CF-Connecting-IP");
 
     if (!ip) {
-      return new Response("Forbidden", { status: 403 });
+      return new Response("Forbidden", {
+        status: 403,
+        headers: { "Cache-Control": "no-store" }
+      });
     }
 
     try {
@@ -73,21 +78,25 @@ export default {
         });
       }
 
-      const url = new URL(request.url);
-      url.hostname = new URL(PAGES_ORIGIN).hostname;
-      url.protocol = "https:";
+      const incomingURL = new URL(request.url);
+      const targetURL = new URL(PAGES_ORIGIN);
+
+      targetURL.pathname = incomingURL.pathname;
+      targetURL.search = incomingURL.search;
 
       const headers = new Headers(request.headers);
-      headers.set("Host", new URL(PAGES_ORIGIN).hostname);
+      headers.delete("host");
 
-      return fetch(new Request(url, {
+      const upstreamRequest = new Request(targetURL, {
         method: request.method,
         headers,
         body: ["GET", "HEAD"].includes(request.method)
           ? undefined
           : request.body,
         redirect: "manual"
-      }));
+      });
+
+      return await fetch(upstreamRequest);
 
     } catch (error) {
       console.error("Threat IP filter error:", error);
