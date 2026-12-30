@@ -2,7 +2,8 @@
 const IP_LIST_URL =
   "https://raw.githubusercontent.com/sykt-org/threat-ip-list/main/list/ips.txt";
 
-const CACHE_KEY = "https://threat-ip-filter.internal/ip-list";
+const CACHE_KEY =
+  "https://threat-ip-filter.internal/ip-list";
 
 const CACHE_TTL = 300;
 
@@ -10,7 +11,11 @@ async function getBlockedIPs(cache) {
   const cached = await cache.match(CACHE_KEY);
 
   if (cached) {
-    return new Set(await cached.text());
+    const text = await cached.text();
+
+    return new Set(
+      text.split(/\r?\n/).filter(Boolean)
+    );
   }
 
   const response = await fetch(IP_LIST_URL, {
@@ -34,9 +39,11 @@ async function getBlockedIPs(cache) {
     throw new Error("IP list is empty");
   }
 
+  const list = ips.join("\n");
+
   await cache.put(
     CACHE_KEY,
-    new Response(ips.join("\n"), {
+    new Response(list, {
       headers: {
         "Cache-Control": `max-age=${CACHE_TTL}`
       }
@@ -51,35 +58,42 @@ export default {
     const ip = request.headers.get("CF-Connecting-IP");
 
     if (!ip) {
-      return new Response("Forbidden", { status: 403 });
+      return Response.json(
+        { error: "IP address unavailable" },
+        { status: 400 }
+      );
     }
 
     try {
       const blockedIPs = await getBlockedIPs(caches.default);
+      const blocked = blockedIPs.has(ip.trim());
 
-      if (blockedIPs.has(ip.trim())) {
-        return new Response("Forbidden", {
-          status: 403,
+      return Response.json(
+        {
+          blocked,
+          ip: ip.trim()
+        },
+        {
+          status: blocked ? 403 : 200,
           headers: {
-            "Content-Type": "text/plain; charset=utf-8",
             "Cache-Control": "no-store"
           }
-        });
-      }
-
-      return Response.json({
-        blocked: false,
-        ip
-      });
+        }
+      );
     } catch (error) {
       console.error("Threat IP filter error:", error);
 
-      return new Response("Service Unavailable", {
-        status: 503,
-        headers: {
-          "Cache-Control": "no-store"
+      return Response.json(
+        {
+          error: "IP filter unavailable"
+        },
+        {
+          status: 503,
+          headers: {
+            "Cache-Control": "no-store"
+          }
         }
-      });
+      );
     }
   }
 };
