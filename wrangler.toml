@@ -1,6 +1,22 @@
 name = "threat-ip-filter"
 main = "src/index.js"
 compatibility_date = "2026-12-30"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = false
+
 [observability.logs]
 enabled = true
+head_sampling_rate = 1
 invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+persist = true
+
+[observability.issue_detection]
+enabled = true
