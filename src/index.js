@@ -1,4 +1,3 @@
-
 const IP_LIST_URL =
   "https://raw.githubusercontent.com/sykt-org/threat-ip-list/main/list/ips.txt";
 
@@ -7,10 +6,6 @@ const CACHE_KEY =
 
 const CACHE_TTL = 300;
 
-const TEST_BLOCKED_IPS = new Set([
-  "2400:4053:5123:2a00:45a7:7da9:8e8c:34e6"
-]);
-
 async function getBlockedIPs() {
   const cache = caches.default;
   const cached = await cache.match(CACHE_KEY);
@@ -18,6 +13,7 @@ async function getBlockedIPs() {
   if (cached) {
     const ips = (await cached.text())
       .split(/\r?\n/)
+      .map(ip => ip.trim())
       .filter(Boolean);
 
     if (ips.length > 0) return ips;
@@ -60,7 +56,6 @@ async function getBlockedIPs() {
 export default {
   async fetch(request) {
     const url = new URL(request.url);
-    const ip = request.headers.get("CF-Connecting-IP")?.trim();
 
     const isStatusPage =
       (
@@ -76,29 +71,7 @@ export default {
       url.hostname === "threat-ip-filter.hamusata.workers.dev" &&
       url.pathname === "/";
 
-    const isBlockTest =
-      url.hostname === "threat-ip-filter.hamusata.workers.dev" &&
-      url.pathname === "/block-test";
-
-    // テスト用ブロック
-    if (isBlockTest) {
-      if (TEST_BLOCKED_IPS.has(ip)) {
-        return new Response("Forbidden - Test Block", {
-          status: 403,
-          headers: {
-            "Cache-Control": "no-store"
-          }
-        });
-      }
-
-      return Response.json({
-        status: "not-blocked",
-        ip,
-        message: "テスト対象IPと一致しません"
-      });
-    }
-
-    // 状態確認ページ
+    // 状態確認ページはブロック判定を行わず表示
     if (isStatusPage || isWorkerHome) {
       try {
         const ips = await getBlockedIPs();
@@ -112,10 +85,6 @@ export default {
             source: IP_LIST_URL,
             entries: ips.length,
             cacheSeconds: CACHE_TTL
-          },
-          test: {
-            enabled: true,
-            testIP: "2400:4053:5123:2a00:45a7:7da9:8e8c:34e6"
           },
           checkedAt: new Date().toISOString()
         }, {
@@ -141,7 +110,39 @@ export default {
       }
     }
 
-    // 通常アクセスは元のサイトへ
-    return fetch(request);
+    // 通常アクセスのIPチェック
+    try {
+      const ip = request.headers.get("CF-Connecting-IP");
+
+      if (!ip) {
+        throw new Error("Client IP unavailable");
+      }
+
+      const blockedIPs = await getBlockedIPs();
+
+      if (blockedIPs.includes(ip.trim())) {
+        return new Response("Forbidden", {
+          status: 403,
+          headers: {
+            "Content-Type": "text/plain; charset=UTF-8",
+            "Cache-Control": "no-store"
+          }
+        });
+      }
+
+      // 問題なければ元のサイトを表示
+      return fetch(request);
+
+    } catch (error) {
+      console.error("Threat IP Filter Error:", error);
+
+      return new Response("Service Unavailable", {
+        status: 503,
+        headers: {
+          "Content-Type": "text/plain; charset=UTF-8",
+          "Cache-Control": "no-store"
+        }
+      });
+    }
   }
 };
