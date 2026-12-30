@@ -1,4 +1,3 @@
-
 const IP_LIST_URL =
   "https://raw.githubusercontent.com/sykt-org/threat-ip-list/main/list/ips.txt";
 
@@ -6,24 +5,22 @@ const CACHE_KEY =
   "https://threat-ip-filter.internal/ip-list";
 
 const CACHE_TTL = 300;
-const PAGES_ORIGIN = "https://hamusata-f5-si.pages.dev";
 
-async function getBlockedIPs(cache) {
-  const cached = await cache.match(CACHE_KEY);
+const ORIGINS = {
+  "hamusata.f5.si": "https://hamusata-f5-si.pages.dev",
+  "mono.hamusata.f5.si": "https://mono.hamusata.f5.si"
+};
+
+async function getBlockedIPs() {
+  const cached = await caches.default.match(CACHE_KEY);
 
   if (cached) {
-    const text = await cached.text();
-
     return new Set(
-      text.split(/\r?\n/).map(ip => ip.trim()).filter(Boolean)
+      (await cached.text()).split(/\r?\n/).filter(Boolean)
     );
   }
 
-  const response = await fetch(IP_LIST_URL, {
-    headers: {
-      "User-Agent": "Cloudflare-Workers-threat-ip-filter"
-    }
-  });
+  const response = await fetch(IP_LIST_URL);
 
   if (!response.ok) {
     throw new Error(`IP list fetch failed: ${response.status}`);
@@ -36,15 +33,13 @@ async function getBlockedIPs(cache) {
     .map(ip => ip.trim())
     .filter(ip => ip && !ip.startsWith("#"));
 
-  if (ips.length === 0) {
+  if (!ips.length) {
     throw new Error("IP list is empty");
   }
 
-  const list = ips.join("\n");
-
-  await cache.put(
+  await caches.default.put(
     CACHE_KEY,
-    new Response(list, {
+    new Response(ips.join("\n"), {
       headers: {
         "Cache-Control": `max-age=${CACHE_TTL}`
       }
@@ -59,14 +54,11 @@ export default {
     const ip = request.headers.get("CF-Connecting-IP");
 
     if (!ip) {
-      return new Response("Forbidden", {
-        status: 403,
-        headers: { "Cache-Control": "no-store" }
-      });
+      return new Response("Forbidden", { status: 403 });
     }
 
     try {
-      const blockedIPs = await getBlockedIPs(caches.default);
+      const blockedIPs = await getBlockedIPs();
 
       if (blockedIPs.has(ip.trim())) {
         return new Response("Forbidden", {
@@ -79,8 +71,13 @@ export default {
       }
 
       const incomingURL = new URL(request.url);
-      const targetURL = new URL(PAGES_ORIGIN);
+      const origin = ORIGINS[incomingURL.hostname];
 
+      if (!origin) {
+        return new Response("Unknown host", { status: 404 });
+      }
+
+      const targetURL = new URL(origin);
       targetURL.pathname = incomingURL.pathname;
       targetURL.search = incomingURL.search;
 
