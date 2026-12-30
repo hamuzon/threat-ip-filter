@@ -8,7 +8,7 @@ const CACHE_KEY =
 const CACHE_TTL = 300;
 
 const TEST_BLOCKED_IPS = new Set([
-  "118.7.196.140"
+  "2400:4053:5123:2a00:45a7:7da9:8e8c:34e6"
 ]);
 
 async function getBlockedIPs() {
@@ -115,7 +115,7 @@ export default {
           },
           test: {
             enabled: true,
-            testIP: "118.7.196.140"
+            testIP: "2400:4053:5123:2a00:45a7:7da9:8e8c:34e6"
           },
           checkedAt: new Date().toISOString()
         }, {
