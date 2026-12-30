@@ -15,7 +15,7 @@ async function getBlockedIPs() {
       (await cached.text())
         .split(/\r?\n/)
         .map(ip => ip.trim())
-        .filter(Boolean)
+        .filter(ip => ip && !ip.startsWith("#"))
     );
   }
 
@@ -48,33 +48,22 @@ async function getBlockedIPs() {
 
 export default {
   async fetch(request) {
-    const url = new URL(request.url);
     const ip = request.headers.get("CF-Connecting-IP");
 
     try {
       const blockedIPs = await getBlockedIPs();
 
-      const blocked = ip
-        ? blockedIPs.has(ip.trim())
-        : false;
-
-      if (blocked) {
+      if (ip && blockedIPs.has(ip.trim())) {
         return new Response("Forbidden", {
           status: 403,
           headers: {
+            "Content-Type": "text/plain; charset=UTF-8",
             "Cache-Control": "no-store"
           }
         });
       }
 
-      return Response.json({
-        status: "ok",
-        blocked: false,
-        ip,
-        message: "脅威IPフィルタが実行中です",
-        checkedAt: new Date().toISOString()
-      });
-
+      return await fetch(request);
     } catch (error) {
       console.error("Threat IP Filter Error:", error);
 
