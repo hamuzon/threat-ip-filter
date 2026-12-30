@@ -8,6 +8,7 @@ const CACHE_TTL = 300;
 
 async function getBlockedIPs() {
   const cache = caches.default;
+
   const cached = await cache.match(CACHE_KEY);
 
   if (cached) {
@@ -16,7 +17,9 @@ async function getBlockedIPs() {
       .map(ip => ip.trim())
       .filter(Boolean);
 
-    if (ips.length > 0) return ips;
+    if (ips.length > 0) {
+      return new Set(ips);
+    }
   }
 
   const response = await fetch(IP_LIST_URL);
@@ -37,7 +40,7 @@ async function getBlockedIPs() {
       .filter(ip => ip && !ip.startsWith("#"))
   )];
 
-  if (!ips.length) {
+  if (ips.length === 0) {
     throw new Error("IP list is empty");
   }
 
@@ -50,7 +53,7 @@ async function getBlockedIPs() {
     })
   );
 
-  return ips;
+  return new Set(ips);
 }
 
 export default {
@@ -71,10 +74,10 @@ export default {
       url.hostname === "threat-ip-filter.hamusata.workers.dev" &&
       url.pathname === "/";
 
-    // 状態確認ページはブロック判定を行わず表示
+    // 状態確認ページ
     if (isStatusPage || isWorkerHome) {
       try {
-        const ips = await getBlockedIPs();
+        const blockedIPs = await getBlockedIPs();
 
         return Response.json({
           status: "ok",
@@ -83,7 +86,7 @@ export default {
           protection: "active",
           ipList: {
             source: IP_LIST_URL,
-            entries: ips.length,
+            entries: blockedIPs.size,
             cacheSeconds: CACHE_TTL
           },
           checkedAt: new Date().toISOString()
@@ -94,7 +97,7 @@ export default {
         });
 
       } catch (error) {
-        console.error(error);
+        console.error("Status Error:", error);
 
         return Response.json({
           status: "error",
@@ -111,6 +114,8 @@ export default {
     }
 
     // 通常アクセスのIPチェック
+    let blockedIPs;
+
     try {
       const ip = request.headers.get("CF-Connecting-IP");
 
@@ -118,9 +123,9 @@ export default {
         throw new Error("Client IP unavailable");
       }
 
-      const blockedIPs = await getBlockedIPs();
+      blockedIPs = await getBlockedIPs();
 
-      if (blockedIPs.includes(ip.trim())) {
+      if (blockedIPs.has(ip.trim())) {
         return new Response("Forbidden", {
           status: 403,
           headers: {
@@ -130,19 +135,22 @@ export default {
         });
       }
 
-      // 問題なければ元のサイトを表示
-      return fetch(request);
-
     } catch (error) {
-      console.error("Threat IP Filter Error:", error);
+      console.error("Threat IP Check Error:", error);
 
-      return new Response("Service Unavailable", {
-        status: 503,
-        headers: {
-          "Content-Type": "text/plain; charset=UTF-8",
-          "Cache-Control": "no-store"
+      return new Response(
+        `Threat IP Filter Error: ${error.message}`,
+        {
+          status: 503,
+          headers: {
+            "Content-Type": "text/plain; charset=UTF-8",
+            "Cache-Control": "no-store"
+          }
         }
-      });
+      );
     }
+
+    // 問題なければ元のサイトへ転送
+    return fetch(request);
   }
 };
