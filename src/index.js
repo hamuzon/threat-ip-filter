@@ -6,6 +6,7 @@ const CACHE_KEY =
   "https://threat-ip-filter.internal/ip-list";
 
 const CACHE_TTL = 300;
+const PAGES_ORIGIN = "https://hamusata-f5-si.pages.dev";
 
 async function getBlockedIPs(cache) {
   const cached = await cache.match(CACHE_KEY);
@@ -39,11 +40,9 @@ async function getBlockedIPs(cache) {
     throw new Error("IP list is empty");
   }
 
-  const list = ips.join("\n");
-
   await cache.put(
     CACHE_KEY,
-    new Response(list, {
+    new Response(ips.join("\n"), {
       headers: {
         "Cache-Control": `max-age=${CACHE_TTL}`
       }
@@ -54,46 +53,51 @@ async function getBlockedIPs(cache) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request) {
     const ip = request.headers.get("CF-Connecting-IP");
 
     if (!ip) {
-      return Response.json(
-        { error: "IP address unavailable" },
-        { status: 400 }
-      );
+      return new Response("Forbidden", { status: 403 });
     }
 
     try {
       const blockedIPs = await getBlockedIPs(caches.default);
-      const blocked = blockedIPs.has(ip.trim());
 
-      return Response.json(
-        {
-          blocked,
-          ip: ip.trim()
-        },
-        {
-          status: blocked ? 403 : 200,
+      if (blockedIPs.has(ip.trim())) {
+        return new Response("Forbidden", {
+          status: 403,
           headers: {
+            "Content-Type": "text/plain; charset=utf-8",
             "Cache-Control": "no-store"
           }
-        }
-      );
+        });
+      }
+
+      const url = new URL(request.url);
+      url.hostname = new URL(PAGES_ORIGIN).hostname;
+      url.protocol = "https:";
+
+      const headers = new Headers(request.headers);
+      headers.set("Host", new URL(PAGES_ORIGIN).hostname);
+
+      return fetch(new Request(url, {
+        method: request.method,
+        headers,
+        body: ["GET", "HEAD"].includes(request.method)
+          ? undefined
+          : request.body,
+        redirect: "manual"
+      }));
+
     } catch (error) {
       console.error("Threat IP filter error:", error);
 
-      return Response.json(
-        {
-          error: "IP filter unavailable"
-        },
-        {
-          status: 503,
-          headers: {
-            "Cache-Control": "no-store"
-          }
+      return new Response("Service Unavailable", {
+        status: 503,
+        headers: {
+          "Cache-Control": "no-store"
         }
-      );
+      });
     }
   }
 };
