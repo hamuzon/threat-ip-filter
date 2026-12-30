@@ -8,18 +8,15 @@ const CACHE_TTL = 300;
 
 async function getBlockedIPs() {
   const cache = caches.default;
-
   const cached = await cache.match(CACHE_KEY);
 
   if (cached) {
     const ips = (await cached.text())
       .split(/\r?\n/)
       .map(ip => ip.trim())
-      .filter(Boolean);
+      .filter(ip => ip && !ip.startsWith("#"));
 
-    if (ips.length > 0) {
-      return new Set(ips);
-    }
+    if (ips.length > 0) return new Set(ips);
   }
 
   const response = await fetch(IP_LIST_URL);
@@ -56,6 +53,22 @@ async function getBlockedIPs() {
   return new Set(ips);
 }
 
+function getClientIP(request) {
+  const ip = request.headers.get("CF-Connecting-IP");
+
+  if (ip && ip.trim()) {
+    return ip.trim();
+  }
+
+  const cfIP = request.cf?.clientTcpRtt;
+
+  if (cfIP !== undefined) {
+    console.error("CF-Connecting-IP is missing; request.cf does not provide an IP address.");
+  }
+
+  return null;
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url);
@@ -74,10 +87,9 @@ export default {
       url.hostname === "threat-ip-filter.hamusata.workers.dev" &&
       url.pathname === "/";
 
-    // 状態確認ページ
     if (isStatusPage || isWorkerHome) {
       try {
-        const blockedIPs = await getBlockedIPs();
+        const ips = await getBlockedIPs();
 
         return Response.json({
           status: "ok",
@@ -86,7 +98,7 @@ export default {
           protection: "active",
           ipList: {
             source: IP_LIST_URL,
-            entries: blockedIPs.size,
+            entries: ips.size,
             cacheSeconds: CACHE_TTL
           },
           checkedAt: new Date().toISOString()
@@ -95,7 +107,6 @@ export default {
             "Cache-Control": "no-store"
           }
         });
-
       } catch (error) {
         console.error("Status Error:", error);
 
@@ -113,19 +124,16 @@ export default {
       }
     }
 
-    // 通常アクセスのIPチェック
-    let blockedIPs;
-
     try {
-      const ip = request.headers.get("CF-Connecting-IP");
+      const ip = getClientIP(request);
 
       if (!ip) {
-        throw new Error("Client IP unavailable");
+        throw new Error("CF-Connecting-IP header is missing");
       }
 
-      blockedIPs = await getBlockedIPs();
+      const blockedIPs = await getBlockedIPs();
 
-      if (blockedIPs.has(ip.trim())) {
+      if (blockedIPs.has(ip)) {
         return new Response("Forbidden", {
           status: 403,
           headers: {
@@ -134,7 +142,6 @@ export default {
           }
         });
       }
-
     } catch (error) {
       console.error("Threat IP Check Error:", error);
 
@@ -150,7 +157,6 @@ export default {
       );
     }
 
-    // 問題なければ元のサイトへ転送
     return fetch(request);
   }
 };
