@@ -1,0 +1,3 @@
+name = "threat-ip-filter"
+main = "src/index.js"
+compatibility_date = "2026-12-30"
