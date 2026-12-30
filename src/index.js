@@ -11,14 +11,17 @@ async function getBlockedIPs() {
   const cached = await cache.match(CACHE_KEY);
 
   if (cached) {
-    const ips = (await cached.text()).split("\n").filter(Boolean);
-    return new Set(ips);
+    const ips = (await cached.text())
+      .split(/\r?\n/)
+      .filter(Boolean);
+
+    if (ips.length > 0) return ips;
   }
 
   const response = await fetch(IP_LIST_URL);
 
   if (!response.ok) {
-    throw new Error(`IP list fetch failed: ${response.status}`);
+    throw new Error(`IP list HTTP ${response.status}`);
   }
 
   const text = await response.text();
@@ -27,90 +30,81 @@ async function getBlockedIPs() {
     throw new Error("Invalid IP list");
   }
 
-  const ips = text
-    .split(/\r?\n/)
-    .map(ip => ip.trim())
-    .filter(ip => ip && !ip.startsWith("#"));
+  const ips = [...new Set(
+    text.split(/\r?\n/)
+      .map(ip => ip.trim())
+      .filter(ip => ip && !ip.startsWith("#"))
+  )];
 
-  if (ips.length === 0) {
+  if (!ips.length) {
     throw new Error("IP list is empty");
   }
 
-  const uniqueIPs = [...new Set(ips)];
-
   await cache.put(
     CACHE_KEY,
-    new Response(uniqueIPs.join("\n"), {
+    new Response(ips.join("\n"), {
       headers: {
-        "Cache-Control": `public, max-age=${CACHE_TTL}`
+        "Cache-Control": `max-age=${CACHE_TTL}`
       }
     })
   );
 
-  return new Set(uniqueIPs);
-}
-
-function statusResponse(host, ipCount) {
-  return Response.json({
-    status: "ok",
-    service: "Threat IP Filter",
-    host,
-    protection: "active",
-    ipList: {
-      source: IP_LIST_URL,
-      entries: ipCount,
-      cacheSeconds: CACHE_TTL
-    },
-    message: "脅威IPフィルターは正常に動作しています。",
-    checkedAt: new Date().toISOString()
-  }, {
-    headers: {
-      "Cache-Control": "no-store"
-    }
-  });
+  return ips;
 }
 
 export default {
   async fetch(request) {
     const url = new URL(request.url);
-    const ip = request.headers.get("CF-Connecting-IP");
 
-    try {
-      const blockedIPs = await getBlockedIPs();
-
-      // 動作確認用ページ
-      if (
+    const isStatusPage =
+      (
+        url.hostname === "hamusata.f5.si" ||
+        url.hostname === "hamuzon-jp.f5.si"
+      ) &&
+      (
         url.pathname === "/threat-ip-filter" ||
         url.pathname === "/threat-ip-filter/"
-      ) {
-        return statusResponse(url.hostname, blockedIPs.size);
-      }
+      );
 
-      // 接続元IPをチェック
-      if (!ip) {
-        throw new Error("Client IP is unavailable");
-      }
+    const isWorkerHome =
+      url.hostname === "threat-ip-filter.hamusata.workers.dev" &&
+      (url.pathname === "/" || url.pathname === "");
 
-      if (blockedIPs.has(ip.trim())) {
-        return new Response("Forbidden", {
-          status: 403,
-          headers: {
-            "Content-Type": "text/plain; charset=UTF-8",
-            "Cache-Control": "no-store"
-          }
-        });
-      }
-
-      // 問題なければ元のサイトへ
+    if (!isStatusPage && !isWorkerHome) {
       return fetch(request);
+    }
+
+    try {
+      const ips = await getBlockedIPs();
+
+      return Response.json({
+        status: "ok",
+        service: "Threat IP Filter",
+        host: url.hostname,
+        protection: "active",
+        ipList: {
+          source: IP_LIST_URL,
+          entries: ips.length,
+          cacheSeconds: CACHE_TTL
+        },
+        checkedAt: new Date().toISOString()
+      }, {
+        headers: {
+          "Cache-Control": "no-store"
+        }
+      });
 
     } catch (error) {
-      console.error("Threat IP Filter Error:", error);
+      console.error(error);
 
-      return new Response("Service Unavailable", {
+      return Response.json({
+        status: "error",
+        protection: "unavailable",
+        error: error.message,
+        checkedAt: new Date().toISOString()
+      }, {
         status: 503,
         headers: {
-          "Content-Type": "text/plain; charset=UTF-8",
           "Cache-Control": "no-store"
         }
       });
